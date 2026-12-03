@@ -5,6 +5,7 @@ import math
 import random
 import time
 from enum import Enum, auto
+from dataclasses import dataclass
 
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Path
@@ -17,7 +18,6 @@ from std_srvs.srv import Empty, Trigger
 import tf2_geometry_msgs  # Registers PoseStamped transforms with tf2.
 from tf2_ros import Buffer, TransformException, TransformListener
 
-
 class TrainingPhase(Enum):
     IDLE = auto()
     NEED_RESET = auto()
@@ -27,6 +27,34 @@ class TrainingPhase(Enum):
     NEED_GOAL = auto()
     WAITING_FOR_PLAN = auto()
     EXECUTING = auto()
+
+class State(Enum):
+    HARD_RIGHT = auto()
+    RIGHT = auto()
+    MID = auto()
+    LEFT = auto()
+    HARD_LEFT = auto()
+
+@dataclass
+class ActionParameters:
+    vel_linear: list[float]
+    vel_angular: list[float]
+
+    __init__(self,vel_linear,vel_angular):
+        self.vel_linear = vel_linear
+        self.vel_angular = vel_angular
+
+class Action(enum):
+    LEFT = auto()
+    FORWARD = auto()
+    RIGHT = auto()
+
+actions = {
+    Action.LEFT: ActionParameters(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.FORWARD: ActionParameters(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.RIGHT: ActionParameters(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0])
+}
+
 
 
 class PathFollower(Node):
@@ -317,11 +345,26 @@ class PathFollower(Node):
         return None
 
     # TODO 1: Zamień obserwację na dyskretny stan; nie używaj brakujących ani niefinitywnych wartości.
-    def discretize_state(self, observation: list[float]) -> tuple[int, ...]:
-        return ()
+    
+
+
+    def discretize_state(self, observation: list[float]) -> tuple[State]:
+        angle = observation[0]
+        state_thresholds = (-35,-5,5,35)
+
+        state = State(1)
+        for i in range(len(state_thresholds)):
+            if(angle > state_thresholds[i]):
+                state = State(i+2)
+            else:
+                break
+
+        return (state)
 
     # TODO 2: Wybierz akcję epsilon-zachłannie; poza uczeniem wybieraj najlepszą akcję.
-    def choose_action(self, state: tuple[int, ...]) -> int:
+    def choose_action(self, state: tuple[State]) -> int:
+        state = state[0]
+
         return 0
 
     # TODO 3: Sprawdź numer akcji, zamień go na prędkości i opublikuj na /cmd_vel.
