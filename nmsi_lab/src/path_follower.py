@@ -28,6 +28,19 @@ class TrainingPhase(Enum):
     WAITING_FOR_PLAN = auto()
     EXECUTING = auto()
 
+def make_twist(vel_linear: list[float], vel_angular: list[float]) -> Twist:
+    twist = Twist()
+    
+    twist.linear.x = vel_linear[0]
+    twist.linear.y = vel_linear[1]
+    twist.linear.z = vel_linear[2]
+    
+    twist.angular.x = vel_angular[0]
+    twist.angular.y = vel_angular[1]
+    twist.angular.z = vel_angular[2]
+    
+    return twist
+        
 class State(Enum):
     HARD_RIGHT = auto()
     RIGHT = auto()
@@ -35,24 +48,15 @@ class State(Enum):
     LEFT = auto()
     HARD_LEFT = auto()
 
-@dataclass
-class ActionParameters:
-    vel_linear: list[float]
-    vel_angular: list[float]
-
-    __init__(self,vel_linear,vel_angular):
-        self.vel_linear = vel_linear
-        self.vel_angular = vel_angular
-
-class Action(enum):
+class Action(Enum):
     LEFT = auto()
     FORWARD = auto()
     RIGHT = auto()
 
-actions = {
-    Action.LEFT: ActionParameters(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.FORWARD: ActionParameters(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.RIGHT: ActionParameters(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0])
+action_twist = {
+    Action.LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.FORWARD: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0])
 }
 
 
@@ -362,13 +366,14 @@ class PathFollower(Node):
         return (state)
 
     # TODO 2: Wybierz akcję epsilon-zachłannie; poza uczeniem wybieraj najlepszą akcję.
-    def choose_action(self, state: tuple[State]) -> int:
-        state = state[0]
+    def choose_action(self, state: State) -> Action:
+        
 
         return 0
 
     # TODO 3: Sprawdź numer akcji, zamień go na prędkości i opublikuj na /cmd_vel.
-    def execute_action(self, action: int) -> None:
+    def execute_action(self, action: Action) -> None:
+        self.publisher.publish(action_twist[action])
         pass
 
     # TODO 4: Zaktualizuj Q-tablicę, uwzględniając stan terminalny.
