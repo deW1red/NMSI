@@ -18,6 +18,8 @@ from std_srvs.srv import Empty, Trigger
 import tf2_geometry_msgs  # Registers PoseStamped transforms with tf2.
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from numpy import argmax
+
 class TrainingPhase(Enum):
     IDLE = auto()
     NEED_RESET = auto()
@@ -42,11 +44,11 @@ def make_twist(vel_linear: list[float], vel_angular: list[float]) -> Twist:
     return twist
         
 class State(Enum):
-    HARD_RIGHT = auto()
-    RIGHT = auto()
-    MID = auto()
-    LEFT = auto()
     HARD_LEFT = auto()
+    LEFT = auto()
+    MID = auto()
+    RIGHT = auto()
+    HARD_RIGHT = auto()
 
 class Action(Enum):
     LEFT = auto()
@@ -54,21 +56,28 @@ class Action(Enum):
     RIGHT = auto()
 
 action_twist = {
-    Action.LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.FORWARD: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.0])
+    Action.LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.1]),
+    Action.FORWARD: make_twist(vel_linear = [0.1,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-0.1])
 }
 
+N_EPISODES = 500
+ALPHA = 0.3
+GAMMA = 0.99
 
+EPSILON = 0.2
+
+def yaw(q: Quaternion) -> float:
+    return math.degrees(math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)))
 
 class PathFollower(Node):
     def __init__(self) -> None:
         super().__init__('path_follower')
 
-        self.epsilon = self.declare_parameter('epsilon', 0.2).value
+        self.epsilon = self.declare_parameter('epsilon', EPSILON).value
         self.reset_settle_time = self.declare_parameter('reset_settle_time', 1.0).value
         self.path_settle_time = self.declare_parameter('path_settle_time', 1.0).value
-        self.q_file = self.declare_parameter('q_file', 'q_table_path_only.txt').value
+        self.q_file = self.declare_parameter('q_file', '/home/lipsum/nmsi_ws/src/NMSI/nmsi_lab/src/q_table.txt').value
         random_seed = self.declare_parameter('random_seed', 42).value
         if not 0.0 <= self.epsilon <= 1.0:
             raise ValueError('epsilon must be between 0 and 1')
@@ -80,10 +89,12 @@ class PathFollower(Node):
         self.robot_frame = 'base_link'
         self.head_radius = 0.4
         # TODO: dobierz liczbę akcji i utrzymaj zgodność tablicy Q oraz formatu pliku.
-        self.action_count = 5
-        self.q_table: dict[tuple[int, ...], list[float]] = {}
+        self.action_count = len(list(Action))
+        self.state_count = len(list(State))
+        self.q_table: dict[State, list[float]] = {}
         self.random = random.Random(random_seed)
         self.load_q_table(self.q_file)
+        self.goal_tolerance = 0.5
 
         self.path: Path | None = None
         self.map: OccupancyGrid | None = None
@@ -95,7 +106,7 @@ class PathFollower(Node):
         self.path_received_at = self.get_clock().now()
         self.phase_started = time.monotonic()
         self.training_goal = PoseStamped()
-        self.previous_state: tuple[int, ...] | None = None
+        self.previous_state: State | None = None
         self.previous_action = 0
         self.episode_steps = 0
         self.failed_plans = 0
@@ -202,15 +213,18 @@ class PathFollower(Node):
         response.message = 'Following mode: waiting for a path'
         return response
 
-    def follow_path(self) -> None:
+    def follow_path(self) -> None: 
         if self.training and self.path is None:
             self.prepare_training_episode()
+            self.get_logger().info("Training episode prepared") 
             return
         if self.path is None or self.collided is None:
+            self.get_logger().error(f"Path is {self.path} Collided is {self.collided}") 
             return
         if (self.get_clock().now() - self.path_received_at).nanoseconds < self.path_settle_time * 1e9:
             return
         self.learning_loop()
+        
 
     def prepare_training_episode(self) -> None:
         elapsed = time.monotonic() - self.phase_started
@@ -348,10 +362,6 @@ class PathFollower(Node):
         self.get_logger().warning('Cannot find head point: path does not intersect the lookahead circle')
         return None
 
-    # TODO 1: Zamień obserwację na dyskretny stan; nie używaj brakujących ani niefinitywnych wartości.
-    
-
-
     def discretize_state(self, observation: list[float]) -> tuple[State]:
         angle = observation[0]
         state_thresholds = (-35,-5,5,35)
@@ -365,34 +375,85 @@ class PathFollower(Node):
 
         return (state)
 
-    # TODO 2: Wybierz akcję epsilon-zachłannie; poza uczeniem wybieraj najlepszą akcję.
     def choose_action(self, state: State) -> Action:
-        
+        rand = self.random.random()
+        if(self.training == True and rand <= EPSILON):
+            return Action(random.randrange(self.action_count)+1)
+        return Action(argmax(self.q_table[state]) + 1)        
 
-        return 0
-
-    # TODO 3: Sprawdź numer akcji, zamień go na prędkości i opublikuj na /cmd_vel.
     def execute_action(self, action: Action) -> None:
         self.publisher.publish(action_twist[action])
         pass
 
     # TODO 4: Zaktualizuj Q-tablicę, uwzględniając stan terminalny.
-    def update_q_table(self, state: tuple[int, ...], action: int, reward: float,
-                       next_state: tuple[int, ...], terminal: bool) -> None:
+    def update_q_table(self, state: State, action: Action, reward: float,
+                       next_state: State, terminal: bool) -> None:
+        if(not terminal):
+            self.q_table[state][action.value-1] += ALPHA*(reward+GAMMA*max(self.q_table[next_state])-self.q_table[state][action.value-1])
+        else:
+            self.q_table[state][action.value-1] += ALPHA*reward
         pass
 
     # TODO 5 i 6: Zapisz i wczytaj Q-tablicę w tym samym formacie.
     # Brak lub pusty plik oznacza pustą tablicę; niepoprawne wiersze odrzucaj w całości.
     def save_q_table(self, filename: str) -> None:
+        #Format
+        #n_stanów n_akcji
+        #Q akcji dla 1. stanu
+        #Q akcji dla 2. stanu itd.
+        q_values = []
+        for val in self.q_table.values():
+            q_values.append(" ".join(map(str,val))+"\n")
+            
+        with open(filename,"w") as file:
+            file.write(f"{self.state_count} {self.action_count}\n")
+            file.writelines(q_values)
         pass
 
     def load_q_table(self, filename: str) -> None:
+        with open(filename,"r") as file:
+            if(not file):
+                self.q_table = None
+                self.get_logger().error("Brak pliku")
+                return
+            header = file.readline()
+            header = list(map(float, header.split()))
+            if(self.state_count != header[0] or self.action_count != header[1]):
+                self.q_table = None
+                self.get_logger().error("Zapisane wymiary tablicy Q są niepoprawne")
+                return
+            for i in range(self.state_count):
+                line = file.readline()
+                q_values = list(map(float, line.split()))
+                if(len(q_values) != self.action_count):
+                    self.get_logger().error("Wiersz o niepopawnej długości")
+                    return
+                self.q_table[State(i+1)] = q_values
         pass
 
     # TODO 7: Jeden krok uczenia. Obsłuż brak punktu trasy i wyjątki TF przed wyborem akcji.
     # Zakończ epizod za pomocą finish_episode("powód"); nie twórz pętli kroków.
     def learning_loop(self) -> None:
+        try:
+            angle = self.find_head_point()
+        except TransformException as exc:
+            self.finish_episode("a TF exception was caught in find_head_point()")
+            return
         pass
+        if(not angle):
+            self.finish_episode("find_head_point() didn't find head point")
+            return
+        if(self.collision_callback):
+            self.finish_episode("COLLISON!!!!")
+            return
+        
+        self.episode_steps += 1
+        
+        state = self.discretize_state(angle)
+        
+        
+        self.previous_state = state
+        self.previous_action = action
 
     def finish_episode(self, reason: str) -> None:
         self.get_logger().info(

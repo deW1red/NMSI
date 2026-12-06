@@ -125,7 +125,7 @@ class AStarCalculator(Node):
                     g[neighbor_node] = temp_g
                     open[neighbor_node] = g[neighbor_node] + self.heuristic(neighbor_node,goal_node)
                     
-        self.print_info(use_closed,use_neighbors_8,use_costs,use_modified_cost,visited_nodes,total_cost)
+        #self.print_info(use_closed,use_neighbors_8,use_costs,use_modified_cost,visited_nodes,total_cost)
 
         if(publish):
             self.publisher.publish(calculated_path)
