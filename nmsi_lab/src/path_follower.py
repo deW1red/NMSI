@@ -61,6 +61,14 @@ action_twist = {
     Action.RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-0.1])
 }
 
+rewards = {
+    "Goal": 10,
+    "Collision": -20,
+    "Drove Off": -25,
+    "Distance": 1,
+    "Angle": 1
+}
+
 N_EPISODES = 500
 ALPHA = 0.3
 GAMMA = 0.99
@@ -77,7 +85,7 @@ class PathFollower(Node):
         self.epsilon = self.declare_parameter('epsilon', EPSILON).value
         self.reset_settle_time = self.declare_parameter('reset_settle_time', 1.0).value
         self.path_settle_time = self.declare_parameter('path_settle_time', 1.0).value
-        self.q_file = self.declare_parameter('q_file', '/home/lipsum/nmsi_ws/src/NMSI/nmsi_lab/src/q_table.txt').value
+        self.q_file = self.declare_parameter('q_file', '/home/lab50/nmsi_ws/src/NMSI/nmsi_lab/src/q_table.txt').value
         random_seed = self.declare_parameter('random_seed', 42).value
         if not 0.0 <= self.epsilon <= 1.0:
             raise ValueError('epsilon must be between 0 and 1')
@@ -107,6 +115,8 @@ class PathFollower(Node):
         self.phase_started = time.monotonic()
         self.training_goal = PoseStamped()
         self.previous_state: State | None = None
+        self.previous_distance: int | None = None
+        self.previous_angle: int | None = None
         self.previous_action = 0
         self.episode_steps = 0
         self.failed_plans = 0
@@ -217,11 +227,13 @@ class PathFollower(Node):
         if self.training and self.path is None:
             self.prepare_training_episode()
             self.get_logger().info("Training episode prepared") 
+            self.get_logger().info(f"Training is {self.training} Path is {self.path} Collided is {self.collided}") 
             return
         if self.path is None or self.collided is None:
-            self.get_logger().error(f"Path is {self.path} Collided is {self.collided}") 
+            self.get_logger().info(f"Path is {self.path} Collided is {self.collided}") 
             return
         if (self.get_clock().now() - self.path_received_at).nanoseconds < self.path_settle_time * 1e9:
+            self.get_logger().info("Settling")
             return
         self.learning_loop()
         
@@ -434,26 +446,42 @@ class PathFollower(Node):
     # TODO 7: Jeden krok uczenia. Obsłuż brak punktu trasy i wyjątki TF przed wyborem akcji.
     # Zakończ epizod za pomocą finish_episode("powód"); nie twórz pętli kroków.
     def learning_loop(self) -> None:
+        self.episode_steps += 1
+        self.get_logger().info("Learning loop started.")
         try:
             angle = self.find_head_point()
         except TransformException as exc:
             self.finish_episode("a TF exception was caught in find_head_point()")
             return
-        pass
+
         if(not angle):
-            self.finish_episode("find_head_point() didn't find head point")
+            self.update_q_table(self.previous_state,self.previous_action,rewards['Drove Off'],state,terminal=True) 
+            self.finish_episode("robot drove off the path")
             return
+        
         if(self.collision_callback):
-            self.finish_episode("COLLISON!!!!")
+            self.update_q_table(self.previous_state,self.previous_action,rewards['Collision'],state,terminal=True) 
+            self.finish_episode("robot crashed")
             return
-        
-        self.episode_steps += 1
-        
+
+        if(goal_distance <= self.goal_tolerance):
+            self.update_q_table(self.previous_state,self.previous_action,rewards['Goal'],state,terminal=True) 
+            self.finish_episode("robot reached goal")
+
+        goal_distance = self.distance(self.global_to_local(self.path.poses[-1]))
         state = self.discretize_state(angle)
-        
-        
+
+        if(self.previous_state is not None):
+            reward = (self.previous_distance - self.distance)*rewards['Distance']
+            self.update_q_table(self.previous_state,self.previous_action,reward,state,terminal=False) 
+
+
+        action = self.choose_action(state)
+        self.execute_action(action)   
         self.previous_state = state
         self.previous_action = action
+        self.previous_angle = angle
+        self.previous_distance = goal_distance
 
     def finish_episode(self, reason: str) -> None:
         self.get_logger().info(
