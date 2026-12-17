@@ -46,27 +46,41 @@ def make_twist(vel_linear: list[float], vel_angular: list[float]) -> Twist:
 class State(Enum):
     HARD_LEFT = auto()
     LEFT = auto()
+    LIGHT_LEFT = auto()
+    MID_LEFT = auto()
     MID = auto()
+    MID_RIGHT = auto()
+    LIGHT_RIGHT = auto()
     RIGHT = auto()
     HARD_RIGHT = auto()
 
 class Action(Enum):
-    LEFT = auto()
-    FORWARD = auto()
-    RIGHT = auto()
+    TURN_HARD_LEFT = auto()
+    TURN_LEFT = auto()
+    DRIVE_LEFT = auto()
+    DRIVE_FORWARD = auto()
+    DRIVE_FORWARD_HARD = auto()
+    DRIVE_RIGHT = auto()
+    TURN_RIGHT = auto()
+    TURN_HARD_RIGHT = auto()
 
 action_twist = {
-    Action.LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,0.1]),
-    Action.FORWARD: make_twist(vel_linear = [0.1,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-0.1])
+    Action.TURN_HARD_LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,5.0]),
+    Action.TURN_LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,3.0]),
+    Action.DRIVE_LEFT: make_twist(vel_linear = [0.15,0.0,0.0],vel_angular = [0.0,0.0,2.0]),
+    Action.DRIVE_FORWARD: make_twist(vel_linear = [0.3,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.DRIVE_FORWARD_HARD: make_twist(vel_linear = [0.6,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.DRIVE_RIGHT: make_twist(vel_linear = [0.15,0.0,0.0],vel_angular = [0.0,0.0,-2.0]),
+    Action.TURN_RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-3.0]),
+    Action.TURN_HARD_RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-5.0])
 }
 
 rewards = {
-    "Goal": 10,
-    "Collision": -20,
-    "Drove Off": -25,
-    "Distance": 1,
-    "Angle": 1
+    "Goal": 40,
+    "Collision": -80,
+    "Drove Off": -100,
+    "Distance": 4,
+    "Angle": 0.0001
 }
 
 N_EPISODES = 500
@@ -79,13 +93,17 @@ def yaw(q: Quaternion) -> float:
     return math.degrees(math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)))
 
 class PathFollower(Node):
+    def best_actions(self):
+        for state in list(State):
+            self.get_logger().info(f"{state}: {self.choose_action(state)}")
+    
     def __init__(self) -> None:
         super().__init__('path_follower')
 
         self.epsilon = self.declare_parameter('epsilon', EPSILON).value
         self.reset_settle_time = self.declare_parameter('reset_settle_time', 1.0).value
         self.path_settle_time = self.declare_parameter('path_settle_time', 1.0).value
-        self.q_file = self.declare_parameter('q_file', '/home/lab50/nmsi_ws/src/NMSI/nmsi_lab/src/q_table.txt').value
+        self.q_file = self.declare_parameter('q_file', '/home/lipsum/nmsi_ws/src/NMSI/nmsi_lab/src/q_table.txt').value
         random_seed = self.declare_parameter('random_seed', 42).value
         if not 0.0 <= self.epsilon <= 1.0:
             raise ValueError('epsilon must be between 0 and 1')
@@ -103,6 +121,7 @@ class PathFollower(Node):
         self.random = random.Random(random_seed)
         self.load_q_table(self.q_file)
         self.goal_tolerance = 0.5
+        self.state_thresholds = (-60,-30,-10,-3,3,10,30,60)
 
         self.path: Path | None = None
         self.map: OccupancyGrid | None = None
@@ -138,6 +157,8 @@ class PathFollower(Node):
             Trigger, '/stop_path_follower', self.stop_callback)
         self.learn_service = self.create_service(
             Trigger, '/start_learning', self.learn_callback)
+        self.qtable_reset_service = self.create_service(
+            Trigger, '/reset_qtable', self.qtable_reset_callback)
         self.follow_service = self.create_service(
             Trigger, '/start_following', self.follow_callback)
         self.reset_client = self.create_client(Trigger, '/random_reset')
@@ -204,6 +225,17 @@ class PathFollower(Node):
             response.success = True
             response.message = 'Learning started'
         return response
+    
+    def qtable_reset_callback(self, request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+        self.q_table = {}
+        for i in range(self.state_count):
+            self.q_table[State(i+1)] = []
+            for j in range(self.action_count):
+                self.q_table[State(i+1)].append(1.0)
+        self.save_q_table(self.q_file)
+        response.success = True
+        response.message = 'Reset Q-Table'
+        return response
 
     def follow_callback(self, request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
         if self.training_phase == TrainingPhase.RESETTING:
@@ -226,11 +258,8 @@ class PathFollower(Node):
     def follow_path(self) -> None: 
         if self.training and self.path is None:
             self.prepare_training_episode()
-            self.get_logger().info("Training episode prepared") 
-            self.get_logger().info(f"Training is {self.training} Path is {self.path} Collided is {self.collided}") 
             return
         if self.path is None or self.collided is None:
-            self.get_logger().info(f"Path is {self.path} Collided is {self.collided}") 
             return
         if (self.get_clock().now() - self.path_received_at).nanoseconds < self.path_settle_time * 1e9:
             self.get_logger().info("Settling")
@@ -269,15 +298,15 @@ class PathFollower(Node):
                     < self.reset_settle_time * 1e9):
                 return
             self.training_phase = TrainingPhase.NEED_GOAL
-        if self.training_phase == TrainingPhase.WAITING_FOR_PLAN and elapsed > 10.0:
+        if self.training_phase == TrainingPhase.WAITING_FOR_PLAN and elapsed > 1.5:
             self.failed_plans += 1
-            if self.failed_plans >= 5:
+            if self.failed_plans >= 2:
                 self.get_logger().warning(
                     f'No path after {self.failed_plans} attempts; resetting robot position')
                 self.training_phase = TrainingPhase.NEED_RESET
                 return
             self.get_logger().warning(
-                f'No path to random goal ({self.failed_plans}/5); choosing another')
+                f'No path to random goal ({self.failed_plans}/3); choosing another')
             self.training_phase = TrainingPhase.NEED_GOAL
         if self.training_phase != TrainingPhase.NEED_GOAL or self.collided is not False:
             return
@@ -376,11 +405,11 @@ class PathFollower(Node):
 
     def discretize_state(self, observation: list[float]) -> tuple[State]:
         angle = observation[0]
-        state_thresholds = (-35,-5,5,35)
+        
 
         state = State(1)
-        for i in range(len(state_thresholds)):
-            if(angle > state_thresholds[i]):
+        for i in range(len(self.state_thresholds)):
+            if(angle > self.state_thresholds[i]):
                 state = State(i+2)
             else:
                 break
@@ -426,13 +455,13 @@ class PathFollower(Node):
         with open(filename,"r") as file:
             if(not file):
                 self.q_table = None
-                self.get_logger().error("Brak pliku")
+                self.get_logger().error("Missing file")
                 return
             header = file.readline()
             header = list(map(float, header.split()))
             if(self.state_count != header[0] or self.action_count != header[1]):
                 self.q_table = None
-                self.get_logger().error("Zapisane wymiary tablicy Q są niepoprawne")
+                self.get_logger().error("Dimensions of saved Q-Table don't match, try resetting the table")
                 return
             for i in range(self.state_count):
                 line = file.readline()
@@ -447,20 +476,27 @@ class PathFollower(Node):
     # Zakończ epizod za pomocą finish_episode("powód"); nie twórz pętli kroków.
     def learning_loop(self) -> None:
         self.episode_steps += 1
-        self.get_logger().info("Learning loop started.")
+        reward = 0
         try:
             angle = self.find_head_point()
         except TransformException as exc:
             self.finish_episode("a TF exception was caught in find_head_point()")
             return
-
+        
         if(not angle):
-            self.update_q_table(self.previous_state,self.previous_action,rewards['Drove Off'],state,terminal=True) 
+            if(self.previous_state is not None):
+                self.update_q_table(self.previous_state,self.previous_action,rewards['Drove Off'],self.previous_state,terminal=True) 
             self.finish_episode("robot drove off the path")
             return
+        angle = yaw(angle.pose.orientation)
+        goal_distance = self.distance(self.global_to_local(self.path.poses[-1]))
+        state = self.discretize_state([angle])
+
         
-        if(self.collision_callback):
-            self.update_q_table(self.previous_state,self.previous_action,rewards['Collision'],state,terminal=True) 
+        
+        if(self.collided):
+            if(self.previous_state is not None):
+                self.update_q_table(self.previous_state,self.previous_action,rewards['Collision'],state,terminal=True) 
             self.finish_episode("robot crashed")
             return
 
@@ -468,11 +504,13 @@ class PathFollower(Node):
             self.update_q_table(self.previous_state,self.previous_action,rewards['Goal'],state,terminal=True) 
             self.finish_episode("robot reached goal")
 
-        goal_distance = self.distance(self.global_to_local(self.path.poses[-1]))
-        state = self.discretize_state(angle)
+        
 
         if(self.previous_state is not None):
-            reward = (self.previous_distance - self.distance)*rewards['Distance']
+            if(goal_distance < self.previous_distance):
+                reward += (self.previous_distance - goal_distance)*rewards['Distance']
+            if(abs(self.previous_angle) > abs(angle)):
+                reward += (abs(self.previous_angle) - abs(angle))*rewards['Angle']
             self.update_q_table(self.previous_state,self.previous_action,reward,state,terminal=False) 
 
 
@@ -486,6 +524,7 @@ class PathFollower(Node):
     def finish_episode(self, reason: str) -> None:
         self.get_logger().info(
             f'Episode ended: {reason} after {self.episode_steps} steps, {len(self.q_table)} states')
+        self.best_actions()
         self.clear_path()
         if self.training:
             self.training_phase = TrainingPhase.NEED_RESET
