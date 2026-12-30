@@ -47,9 +47,9 @@ class State(Enum):
     HARD_LEFT = auto()
     LEFT = auto()
     LIGHT_LEFT = auto()
-    MID_LEFT = auto()
+    #MID_LEFT = auto()
     MID = auto()
-    MID_RIGHT = auto()
+    #MID_RIGHT = auto()
     LIGHT_RIGHT = auto()
     RIGHT = auto()
     HARD_RIGHT = auto()
@@ -65,42 +65,44 @@ class Action(Enum):
     TURN_HARD_RIGHT = auto()
 
 action_twist = {
-    Action.TURN_HARD_LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,5.0]),
-    Action.TURN_LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,3.0]),
-    Action.DRIVE_LEFT: make_twist(vel_linear = [0.15,0.0,0.0],vel_angular = [0.0,0.0,2.0]),
-    Action.DRIVE_FORWARD: make_twist(vel_linear = [0.3,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.DRIVE_FORWARD_HARD: make_twist(vel_linear = [0.6,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
-    Action.DRIVE_RIGHT: make_twist(vel_linear = [0.15,0.0,0.0],vel_angular = [0.0,0.0,-2.0]),
-    Action.TURN_RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-3.0]),
-    Action.TURN_HARD_RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-5.0])
+    Action.TURN_HARD_LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,8.0]),
+    Action.TURN_LEFT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,4.0]),
+    Action.DRIVE_LEFT: make_twist(vel_linear = [0.4,0.0,0.0],vel_angular = [0.0,0.0,2.0]),
+    Action.DRIVE_FORWARD: make_twist(vel_linear = [0.5,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.DRIVE_FORWARD_HARD: make_twist(vel_linear = [1.2,0.0,0.0],vel_angular = [0.0,0.0,0.0]),
+    Action.DRIVE_RIGHT: make_twist(vel_linear = [0.4,0.0,0.0],vel_angular = [0.0,0.0,-2.0]),
+    Action.TURN_RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-4.0]),
+    Action.TURN_HARD_RIGHT: make_twist(vel_linear = [0.0,0.0,0.0],vel_angular = [0.0,0.0,-8.0])
 }
 
 rewards = {
-    "Goal": 40,
-    "Collision": -80,
-    "Drove Off": -100,
-    "Distance": 4,
-    "Angle": 0.0001
+    "Goal": 20,
+    "Collision": -60,
+    "Drove Off": -40,
+    "Distance": 2,
+    "Angle": 0.01
 }
 
-N_EPISODES = 500
-ALPHA = 0.3
+ALPHA = 0.15
 GAMMA = 0.99
 
-EPSILON = 0.2
+EPSILON = 0.9
+EPSILON_MIN = 0.3
+EPSILON_DECREASE = 0.99
 
-def yaw(q: Quaternion) -> float:
-    return math.degrees(math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)))
+PRINT_BEST_ACTIONS = False
 
 class PathFollower(Node):
     def best_actions(self):
+        if(not PRINT_BEST_ACTIONS):
+            return None
         for state in list(State):
             self.get_logger().info(f"{state}: {self.choose_action(state)}")
     
     def __init__(self) -> None:
         super().__init__('path_follower')
 
-        self.epsilon = self.declare_parameter('epsilon', EPSILON).value
+        self.epsilon = EPSILON
         self.reset_settle_time = self.declare_parameter('reset_settle_time', 1.0).value
         self.path_settle_time = self.declare_parameter('path_settle_time', 1.0).value
         self.q_file = self.declare_parameter('q_file', '/home/lipsum/nmsi_ws/src/NMSI/nmsi_lab/src/q_table.txt').value
@@ -120,8 +122,8 @@ class PathFollower(Node):
         self.q_table: dict[State, list[float]] = {}
         self.random = random.Random(random_seed)
         self.load_q_table(self.q_file)
-        self.goal_tolerance = 0.5
-        self.state_thresholds = (-60,-30,-10,-3,3,10,30,60)
+        self.goal_tolerance = 0.4
+        self.state_thresholds = (-90,-45,-15,15,45,90)
 
         self.path: Path | None = None
         self.map: OccupancyGrid | None = None
@@ -140,6 +142,8 @@ class PathFollower(Node):
         self.episode_steps = 0
         self.failed_plans = 0
         self.pose_id = 1
+        
+        self.n_episodes = 0
 
         latched_qos = QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -220,6 +224,7 @@ class PathFollower(Node):
         else:
             self.clear_path()
             self.training = True
+            self.n_episodes = 0
             self.training_phase = TrainingPhase.NEED_RESET
             self.get_logger().info(f'Learning started with epsilon = {self.epsilon:.3f}')
             response.success = True
@@ -403,17 +408,15 @@ class PathFollower(Node):
         self.get_logger().warning('Cannot find head point: path does not intersect the lookahead circle')
         return None
 
-    def discretize_state(self, observation: list[float]) -> tuple[State]:
-        angle = observation[0]
+    def discretize_state(self, angle) -> tuple[State]:
         
-
         state = State(1)
         for i in range(len(self.state_thresholds)):
             if(angle > self.state_thresholds[i]):
                 state = State(i+2)
             else:
                 break
-
+        #self.get_logger().info(f"Angle: {angle} State: {state}")
         return (state)
 
     def choose_action(self, state: State) -> Action:
@@ -432,7 +435,7 @@ class PathFollower(Node):
         if(not terminal):
             self.q_table[state][action.value-1] += ALPHA*(reward+GAMMA*max(self.q_table[next_state])-self.q_table[state][action.value-1])
         else:
-            self.q_table[state][action.value-1] += ALPHA*reward
+            self.q_table[state][action.value-1] += ALPHA*(reward-self.q_table[state][action.value-1])
         pass
 
     # TODO 5 i 6: Zapisz i wczytaj Q-tablicę w tym samym formacie.
@@ -477,6 +480,7 @@ class PathFollower(Node):
     def learning_loop(self) -> None:
         self.episode_steps += 1
         reward = 0
+        
         try:
             angle = self.find_head_point()
         except TransformException as exc:
@@ -488,11 +492,10 @@ class PathFollower(Node):
                 self.update_q_table(self.previous_state,self.previous_action,rewards['Drove Off'],self.previous_state,terminal=True) 
             self.finish_episode("robot drove off the path")
             return
-        angle = yaw(angle.pose.orientation)
-        goal_distance = self.distance(self.global_to_local(self.path.poses[-1]))
-        state = self.discretize_state([angle])
-
         
+        angle = math.degrees(math.atan2(angle.pose.position.y,angle.pose.position.x))
+        goal_distance = self.distance(self.global_to_local(self.path.poses[-1]))
+        state = self.discretize_state(angle)
         
         if(self.collided):
             if(self.previous_state is not None):
@@ -501,7 +504,8 @@ class PathFollower(Node):
             return
 
         if(goal_distance <= self.goal_tolerance):
-            self.update_q_table(self.previous_state,self.previous_action,rewards['Goal'],state,terminal=True) 
+            if(self.previous_state is not None):
+                self.update_q_table(self.previous_state,self.previous_action,rewards['Goal'],state,terminal=True) 
             self.finish_episode("robot reached goal")
 
         
@@ -521,10 +525,17 @@ class PathFollower(Node):
         self.previous_angle = angle
         self.previous_distance = goal_distance
 
+        self.epsilon = self.epsilon*EPSILON_DECREASE
+        
     def finish_episode(self, reason: str) -> None:
+        self.n_episodes += 1
         self.get_logger().info(
-            f'Episode ended: {reason} after {self.episode_steps} steps, {len(self.q_table)} states')
-        self.best_actions()
+            f'\nEpisode ended: {reason} after {self.episode_steps} steps, {len(self.q_table)} states')
+        self.get_logger().info(
+            f'Episodes elapsed: {self.n_episodes} Epsilon: {self.epsilon} Alpha: {ALPHA} Gamma: {GAMMA}')
+        if(PRINT_BEST_ACTIONS):
+            self.get_logger().info(f'Current best actions are:')
+            self.best_actions()
         self.clear_path()
         if self.training:
             self.training_phase = TrainingPhase.NEED_RESET
