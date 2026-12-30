@@ -84,13 +84,13 @@ rewards = {
 }
 
 ALPHA = 0.15
-GAMMA = 0.99
+GAMMA = 0.97
 
 EPSILON = 0.9
 EPSILON_MIN = 0.3
 EPSILON_DECREASE = 0.99
 
-PRINT_BEST_ACTIONS = False
+PRINT_BEST_ACTIONS = True
 
 class PathFollower(Node):
     def best_actions(self):
@@ -525,9 +525,11 @@ class PathFollower(Node):
         self.previous_angle = angle
         self.previous_distance = goal_distance
 
-        self.epsilon = self.epsilon*EPSILON_DECREASE
+        
         
     def finish_episode(self, reason: str) -> None:
+        if (self.epsilon > EPSILON_MIN):
+            self.epsilon = self.epsilon*EPSILON_DECREASE
         self.n_episodes += 1
         self.get_logger().info(
             f'\nEpisode ended: {reason} after {self.episode_steps} steps, {len(self.q_table)} states')
